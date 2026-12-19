@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Call Center — Live Dashboard</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>Live call center</h1>
+    <div class="controls">
+      <label>Run
+        <select id="run"><option value="">Latest (auto)</option></select>
+      </label>
+      <span id="clock" title="Simulated clock (latest occurred_at seen)">—</span>
+      <span id="conn" class="pill off">connecting…</span>
+    </div>
+  </header>
+
+  <div id="alert" class="alert" hidden></div>
+
+  <section id="kpis" class="kpis"></section>
+
+  <main>
+    <section class="card">
+      <h2>Waiting calls <span id="waiting-count" class="count"></span></h2>
+      <table><thead><tr><th>Caller</th><th>Queue</th><th class="num">Waited</th></tr></thead><tbody id="waiting"></tbody></table>
+    </section>
+    <section class="card">
+      <h2>Agents</h2>
+      <div id="agents" class="agents"></div>
+    </section>
+    <section class="card wide">
+      <h2>Recent calls</h2>
+      <table><thead><tr><th>Call</th><th>Caller</th><th>Outcome</th><th>Agent</th><th class="num">Wait</th><th>Ended (sim)</th></tr></thead><tbody id="recent"></tbody></table>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

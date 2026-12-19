@@ -1,0 +1,12 @@
+# Render Blueprint (free tier). Set WEBHOOK_SECRET in the dashboard; it is not stored in git.
+services:
+  - type: web
+    name: call-center-dashboard
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: WEBHOOK_SECRET
+        sync: false
+      - key: SLA_ALERT_THRESHOLD
+        value: "80"

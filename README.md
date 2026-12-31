@@ -6,9 +6,11 @@ Node's built-in HTTP server and `node:sqlite`.
 ## Prerequisites
 - Node **22.13 or newer** (24 also works). Nothing else: no database server, no accounts.
 
-## Run locally (3 commands from clone)
+## Run locally
+
+Run these commands from the repository root in a fresh checkout.
+
 ```bash
-git clone <this-repo> && cd <this-repo>
 cp .env.example .env
 npm start
 ```
@@ -20,9 +22,16 @@ npm start
 | Stats | http://localhost:3000/api/stats?run_id=\<run_id\> |
 | Health | http://localhost:3000/healthz |
 
-Run the simulator against it (second terminal; the dashboard follows the newest run automatically):
+Keep the server running and open the dashboard. In a second terminal, run both simulator packs with the port and secret from `.env`.
+
 ```bash
-node simulator/sim.mjs --url http://localhost:3000/webhooks/calls --secret dev-secret --pack all --rate 3
+npm run sim
+```
+
+Use a slower rate to watch a single run update in the browser.
+
+```bash
+npm run sim -- --check open_calls --rate 3
 ```
 
 ## Environment variables (`.env.example`)
@@ -37,13 +46,13 @@ node simulator/sim.mjs --url http://localhost:3000/webhooks/calls --secret dev-s
 ```bash
 npm test
 ```
-Starts the app in-process and runs the **real simulator** (all packs, 5 seeds) plus unit-level checks for
-signatures, validation, unknown types, empty runs, missing `call.queued`, ordering and duplicates.
+Starts the app on loopback and runs the supplied simulator (both packs across five seeds). Additional tests
+cover request validation, signatures, duplicate delivery, event ordering, missing queue events and dashboard streams.
 
 ## Deploy (free tier, Render)
 1. Push the repo to GitHub. In Render: **New → Blueprint**, pick the repo (`render.yaml`, Docker, free plan).
-2. Set `WEBHOOK_SECRET` when prompted. Webhook URL is `https://<service>.onrender.com/webhooks/calls`.
-3. Check `https://<service>.onrender.com/healthz`, then run the simulator against the public URL.
+2. Set `WEBHOOK_SECRET` when prompted. Use a new secret for production and retain it for simulator runs.
+3. Check `/healthz` on the service URL, then run `node simulator/sim.mjs --url "$PUBLIC_WEBHOOK_URL" --secret "$WEBHOOK_SECRET" --pack all` with the production webhook URL and secret set in your shell.
 
 Free instances sleep when idle and have an ephemeral disk, so history is lost on restart. That is fine for
 simulator runs; see `DESIGN.md` for the production answer (managed Postgres). The simulator retries the first
@@ -53,4 +62,4 @@ request while the host wakes up.
 Reconnect recovery (full snapshot pushed on every connect), run selector, SLA alert banner, tests + CI.
 
 ## Time spent
-TODO: fill in your honest number (the assignment asks for it; say so if you went over 2 hours).
+Codex spent about 15 minutes on the follow-up contract review, fixes, and initial local verification. Add the original implementation time before reporting the total.

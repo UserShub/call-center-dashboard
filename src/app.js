@@ -20,7 +20,6 @@ export function createApp({ secret, dbPath = ':memory:', slaThreshold = 80, log 
   const store = openDb(dbPath);
   const reader = createReader(store.db);
   const clients = new Set(); // SSE clients: { res, runId|null }
-  const dirtyRuns = new Set();
   let flushTimer = null;
 
   const json = (res, status, obj) => {
@@ -30,7 +29,7 @@ export function createApp({ secret, dbPath = ':memory:', slaThreshold = 80, log 
   };
 
   function verifySignature(raw, header) {
-    if (typeof header !== 'string' || !header.startsWith('sha256=')) return false;
+    if (typeof header !== 'string' || !/^sha256=[0-9a-fA-F]{64}$/.test(header)) return false;
     const given = Buffer.from(header.slice(7), 'hex');
     const want = createHmac('sha256', secret).update(raw).digest();
     return given.length === want.length && timingSafeEqual(given, want);
@@ -41,9 +40,13 @@ export function createApp({ secret, dbPath = ':memory:', slaThreshold = 80, log 
       const chunks = [];
       let size = 0;
       req.on('data', (ch) => {
+        if (size > MAX_BODY) return;
         size += ch.length;
-        if (size > MAX_BODY) { reject(Object.assign(new Error('too large'), { status: 413 })); req.destroy(); return; }
-        chunks.push(ch);
+        if (size <= MAX_BODY) chunks.push(ch);
+        else {
+          chunks.length = 0;
+          reject(Object.assign(new Error('too large'), { status: 413 }));
+        }
       });
       req.on('end', () => resolve(Buffer.concat(chunks)));
       req.on('error', reject);
@@ -51,25 +54,20 @@ export function createApp({ secret, dbPath = ':memory:', slaThreshold = 80, log 
   }
 
   // ---- live updates -------------------------------------------------------
-  function sendSnapshot(client, cache) {
-    const runId = client.runId ?? reader.latestRunId();
-    if (!runId) return client.res.write(`event: snapshot\ndata: ${JSON.stringify({ snapshot: null, runs: [] })}\n\n`);
-    if (!cache.has(runId)) cache.set(runId, reader.snapshot(runId, slaThreshold));
-    if (!cache.has('__runs')) cache.set('__runs', reader.listRuns());
-    client.res.write(`event: snapshot\ndata: ${JSON.stringify({ snapshot: cache.get(runId), runs: cache.get('__runs'), following_latest: client.runId === null })}\n\n`);
+  function sendSnapshot(client, runs, snapshots) {
+    const runId = client.runId ?? runs[0]?.run_id;
+    if (runId && !snapshots.has(runId)) snapshots.set(runId, reader.snapshot(runId, slaThreshold));
+    const data = { snapshot: snapshots.get(runId) ?? null, runs, following_latest: client.runId === null };
+    client.res.write(`event: snapshot\ndata: ${JSON.stringify(data)}\n\n`);
   }
-  function scheduleFlush(runId) {
-    dirtyRuns.add(runId);
-    if (flushTimer) return;
+  function scheduleFlush() {
+    if (flushTimer || clients.size === 0) return;
     flushTimer = setTimeout(() => { // coalesce bursts: at most ~10 pushes/second
       flushTimer = null;
-      const cache = new Map();
-      const latest = reader.latestRunId();
-      for (const c of clients) {
-        const target = c.runId ?? latest;
-        if (dirtyRuns.has(target) || c.runId === null) sendSnapshot(c, cache);
-      }
-      dirtyRuns.clear();
+      if (clients.size === 0) return;
+      const runs = reader.listRuns();
+      const snapshots = new Map();
+      for (const client of clients) sendSnapshot(client, runs, snapshots);
     }, 100);
   }
   const heartbeat = setInterval(() => { for (const c of clients) c.res.write(': ping\n\n'); }, 15000);
@@ -78,7 +76,10 @@ export function createApp({ secret, dbPath = ':memory:', slaThreshold = 80, log 
   // ---- routes ---------------------------------------------------------------
   async function webhook(req, res) {
     let raw;
-    try { raw = await readBody(req); } catch (e) { return json(res, e.status ?? 400, { error: 'bad request' }); }
+    try { raw = await readBody(req); } catch (e) {
+      if (e.status === 413) res.setHeader('connection', 'close');
+      return json(res, e.status ?? 400, { error: 'bad request' });
+    }
     if (!verifySignature(raw, req.headers['x-signature'])) return json(res, 401, { error: 'invalid signature' });
 
     let body;
@@ -90,17 +91,17 @@ export function createApp({ secret, dbPath = ':memory:', slaThreshold = 80, log 
     let status;
     try { status = store.ingest(v.event, raw.toString('utf8')); }
     catch (e) { log.error('ingest failed', e); return json(res, 500, { error: 'storage error' }); } // vendor will retry
-    if (status === 'stored') scheduleFlush(v.event.run_id);
+    if (status === 'stored') scheduleFlush();
     return json(res, 200, { status });
   }
 
-  function stream(req, res, url) {
+  function stream(res, url) {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
     res.write('retry: 2000\n\n');
     const client = { res, runId: url.searchParams.get('run_id') || null };
     clients.add(client);
-    sendSnapshot(client, new Map()); // immediately on (re)connect
-    req.on('close', () => clients.delete(client));
+    res.on('close', () => clients.delete(client));
+    sendSnapshot(client, reader.listRuns(), new Map()); // immediately on (re)connect
   }
 
   async function serveStatic(res, file, type) {
@@ -128,13 +129,14 @@ export function createApp({ secret, dbPath = ':memory:', slaThreshold = 80, log 
           const runId = url.searchParams.get('run_id') || reader.latestRunId();
           return json(res, 200, runId ? reader.snapshot(runId, slaThreshold) : null);
         }
-        if (pathname === '/api/stream') return stream(req, res, url);
-        if (STATIC[pathname]) return await serveStatic(res, ...STATIC[pathname]);
+        if (pathname === '/api/stream') return stream(res, url);
+        if (Object.hasOwn(STATIC, pathname)) return await serveStatic(res, ...STATIC[pathname]);
       }
       json(res, 404, { error: 'not found' });
     } catch (e) {
       log.error('request failed', e);
       if (!res.headersSent) json(res, 500, { error: 'internal error' });
+      else res.end();
     }
   });
   server.on('close', () => { clearInterval(heartbeat); clearTimeout(flushTimer); store.close(); });

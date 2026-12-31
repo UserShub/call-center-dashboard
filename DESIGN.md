@@ -17,10 +17,11 @@ answers in milliseconds (vendor timeout is 3s). SSE clients get a debounced snap
 **Duplicates:** `INSERT OR IGNORE` on `event_id`; if nothing was inserted the transaction rolls back and we
 return 200. Retries are therefore safe.
 
-**Ordering:** every update is a commutative, idempotent merge keyed on `occurred_at`, never arrival time:
-earliest wins for `queued_at`/`answered_at`/`ended_at`; an agent's status is the event with the greatest
-`(occurred_at, event_id)`. Any permutation of the same events produces the same state, so out-of-order
-and late events (e.g. `call.ringing` after `call.ended`, which only fills `ringing_at`) need no special cases.
+**Ordering:** call merges use the earliest occurrence time for each event type. Queue metadata comes from
+the winning queue event, and the assigned agent and ending reason come from the winning answer and end
+events. If two call events have the same timestamp, their associated values break ties lexicographically.
+Agent status uses the greatest `(occurred_at, event_id)`. A ringing event delivered after an end only fills
+the ringing timestamp. The run selector orders runs by the last accepted delivery time.
 
 **Call state is derived, not stored:** answered = has `answered_at` (or ended `completed`);
 abandoned = ended `abandoned` and never answered; in progress = answered, not ended; waiting = neither.
@@ -29,9 +30,10 @@ outside SLA. Times are integer milliseconds so 20.000s is inside SLA and 20.001s
 
 **Clock:** "now" for waiting calls is the latest `occurred_at` seen in the run (simulated clock).
 
-**Security/robustness:** HMAC-SHA256 over the raw bytes, constant-time compare, checked before JSON parsing;
-401 stores nothing. 256 KB body cap. Malformed → 400, unknown type → 2xx. Storage failure → 500 so the
-vendor retries. Dashboard renders with `textContent` only (no HTML injection).
+**Request handling:** Validate the signature format and compare the HMAC over the raw bytes before JSON
+parsing. Unauthorized requests get 401, malformed requests get 400, oversized bodies get 413, and unknown
+event types get 202. None are stored. Storage failures return 500 so the vendor can retry. The dashboard
+inserts vendor-supplied text as text nodes.
 
 ## Trade-offs
 1. **Merge-on-write vs. event sourcing/replay.** Write-time idempotent merges keep reads trivial and writes

@@ -36,13 +36,11 @@ function setConn(on) {
 
 function renderRuns(runs, current) {
   const sel = $('run');
-  const have = new Set([...sel.options].map((o) => o.value));
-  for (const r of runs ?? []) {
-    if (!have.has(r.run_id)) {
-      const o = el('option', null, r.run_id);
-      o.value = r.run_id;
-      sel.appendChild(o);
-    }
+  const ids = runs.map((run) => run.run_id);
+  if (selected && !ids.includes(selected)) ids.push(selected);
+  const options = [...sel.options];
+  if (options.length !== ids.length + 1 || ids.some((id, i) => options[i + 1]?.value !== id)) {
+    sel.replaceChildren(options[0], ...ids.map((id) => new Option(id, id)));
   }
   sel.value = selected;
   sel.options[0].textContent = current && !selected ? `Latest (auto): ${current}` : 'Latest (auto)';

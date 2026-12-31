@@ -46,7 +46,11 @@ CREATE TABLE IF NOT EXISTS agents (
 
 // "earliest wins" merge for a nullable timestamp column
 const minOf = (c) => `COALESCE(MIN(${c}, excluded.${c}), ${c}, excluded.${c})`;
-const earlier = (c) => `(excluded.${c} IS NOT NULL AND (${c} IS NULL OR excluded.${c} < ${c}))`;
+const wins = (time, tie) => `(excluded.${time} IS NOT NULL AND
+  (${time} IS NULL OR excluded.${time} < ${time} OR (excluded.${time} = ${time} AND (${tie}))))`;
+const queueWins = wins('queued_at', "(excluded.caller, excluded.queue) < (COALESCE(caller, ''), COALESCE(queue, '')) OR caller IS NULL");
+const answerWins = wins('answered_at', 'excluded.agent_id < agent_id OR agent_id IS NULL');
+const endWins = wins('ended_at', 'excluded.end_reason < end_reason OR end_reason IS NULL');
 // a status event is newer if (occurred_at, event_id) is greater
 const newer = `(excluded.status_at > status_at OR (excluded.status_at = status_at AND excluded.status_event > status_event))`;
 
@@ -64,14 +68,14 @@ export function openDb(path) {
     call: db.prepare(`INSERT INTO calls (run_id, call_id, queued_at, ringing_at, answered_at, ended_at, end_reason, agent_id, caller, queue)
       VALUES (?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(run_id, call_id) DO UPDATE SET
-        end_reason  = CASE WHEN ${earlier('ended_at')} THEN excluded.end_reason ELSE end_reason END,
-        agent_id    = CASE WHEN ${earlier('answered_at')} THEN excluded.agent_id ELSE agent_id END,
+        end_reason  = CASE WHEN ${endWins} THEN excluded.end_reason ELSE end_reason END,
+        agent_id    = CASE WHEN ${answerWins} THEN excluded.agent_id ELSE agent_id END,
         queued_at   = ${minOf('queued_at')},
         ringing_at  = ${minOf('ringing_at')},
         answered_at = ${minOf('answered_at')},
         ended_at    = ${minOf('ended_at')},
-        caller      = COALESCE(caller, excluded.caller),
-        queue       = COALESCE(queue, excluded.queue)`),
+        caller      = CASE WHEN ${queueWins} THEN excluded.caller ELSE caller END,
+        queue       = CASE WHEN ${queueWins} THEN excluded.queue ELSE queue END`),
     agent: db.prepare(`INSERT INTO agents VALUES (?,?,?,?,?,?)
       ON CONFLICT(run_id, agent_id) DO UPDATE SET
         status       = CASE WHEN ${newer} THEN excluded.status ELSE status END,
@@ -92,7 +96,7 @@ export function openDb(path) {
       const c = [ev.run_id, ev.call_id];
       switch (ev.type) {
         case 'call.queued':
-          st.call.run(...c, ev.at, null, null, null, null, null, str(d.from), str(d.queue)); break;
+          st.call.run(...c, ev.at, null, null, null, null, null, d.from, d.queue); break;
         case 'call.ringing':
           st.call.run(...c, null, ev.at, null, null, null, null, null, null); break;
         case 'call.answered':
@@ -100,7 +104,7 @@ export function openDb(path) {
         case 'call.ended':
           st.call.run(...c, null, null, null, ev.at, d.reason, null, null, null); break;
         case 'agent.status_changed':
-          st.agent.run(ev.run_id, ev.agent_id, str(d.name), d.status, ev.at, ev.event_id); break;
+          st.agent.run(ev.run_id, ev.agent_id, d.name, d.status, ev.at, ev.event_id); break;
       }
       db.exec('COMMIT');
       return 'stored';
@@ -112,5 +116,3 @@ export function openDb(path) {
 
   return { db, ingest, close: () => db.close() };
 }
-
-const str = (v) => (typeof v === 'string' && v ? v.slice(0, 128) : null);
